@@ -1,0 +1,65 @@
+name: build-llama-server-vulkan
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ветка или тег llama.cpp"
+        default: "master"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Клонируем llama.cpp и Vulkan-Headers
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.ref || 'master' }}" https://github.com/ggml-org/llama.cpp
+          git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git
+
+      - name: Инструменты хоста (glslc, cmake, ninja)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc cmake ninja-build
+
+      - name: Конфигурация
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK=$NDK"
+          cat > host-toolchain.cmake <<'EOF'
+          set(CMAKE_C_COMPILER gcc)
+          set(CMAKE_CXX_COMPILER g++)
+          EOF
+          cmake -S llama.cpp -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_VULKAN=ON \
+            -DVulkan_INCLUDE_DIR="$PWD/Vulkan-Headers/include" \
+            -DVulkan_LIBRARY="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28/libvulkan.so" \
+            -DVulkan_GLSLC_EXECUTABLE="$(which glslc)" \
+            -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN="$PWD/host-toolchain.cmake" \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_SERVER=ON
+
+      - name: Сборка
+        run: cmake --build build --target llama-server -j
+
+      - name: Подготовка файла
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cp build/bin/llama-server libllama_server_vulkan.so
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" libllama_server_vulkan.so || true
+          ls -l libllama_server_vulkan.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libllama_server_vulkan
+          path: libllama_server_vulkan.so
