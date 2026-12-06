@@ -20,12 +20,24 @@ jobs:
           git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
           git -C llama.cpp log -1 --oneline
 
+      - name: Install SPIRV-Headers package
+        run: |
+          cmake -S spirv-headers -B spirv-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$PWD/spirv-install" \
+            -DSPIRV_HEADERS_ENABLE_TESTS=OFF
+          cmake --build spirv-build
+          cmake --install spirv-build
+          find spirv-install -name "SPIRV-HeadersConfig.cmake"
+
       - name: Build
         run: |
           set -o pipefail
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           echo "NDK=$NDK"
           SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          SPIRV_CFG="$(find "$PWD/spirv-install" -name SPIRV-HeadersConfig.cmake | head -1)"
+          SPIRV_DIR="$(dirname "$SPIRV_CFG")"
+          echo "SPIRV_DIR=$SPIRV_DIR"
           printf 'set(CMAKE_C_COMPILER gcc)\nset(CMAKE_CXX_COMPILER g++)\n' > host-toolchain.cmake
           ARCH="-march=armv8.2-a+dotprod+i8mm"
           cmake -S llama.cpp -B build -G Ninja \
@@ -34,11 +46,12 @@ jobs:
             -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_FLAGS="$ARCH" \
-            -DCMAKE_CXX_FLAGS="$ARCH -I$PWD/spirv-headers/include" \
+            -DCMAKE_CXX_FLAGS="$ARCH" \
             -DGGML_NATIVE=OFF \
             -DGGML_OPENMP=OFF \
             -DGGML_LLAMAFILE=OFF \
             -DGGML_VULKAN=ON \
+            -DSPIRV-Headers_DIR="$SPIRV_DIR" \
             -DVulkan_INCLUDE_DIR="$PWD/vulkan-headers/include" \
             -DVulkan_LIBRARY="$SYSROOT/usr/lib/aarch64-linux-android/29/libvulkan.so" \
             -DVulkan_GLSLC_EXECUTABLE="$NDK/shader-tools/linux-x86_64/glslc" \
@@ -52,7 +65,7 @@ jobs:
       - name: Show first errors
         if: failure()
         run: |
-          grep -n -m 15 -B2 -A6 "error" build.log || true
+          grep -n -i -m 15 -B2 -A6 "error" build.log || true
 
       - name: Package
         run: |
